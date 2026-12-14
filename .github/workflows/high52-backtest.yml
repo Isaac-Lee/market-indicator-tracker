@@ -44,6 +44,16 @@ jobs:
           git add results
           git commit -m "결과: ${{ github.run_id }} [skip ci]" || exit 0
           git push
+      - name: publish price cache to data branch
+        if: success()
+        run: |
+          mkdir -p /tmp/data && cd /tmp/data
+          tar czf - -C $GITHUB_WORKSPACE/high52-sim cache | split -b 40m - prices.tgz.part-
+          git init -q -b high52-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -q -m "가격 캐시 [skip ci]"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" high52-data
       - uses: actions/upload-artifact@v4
         if: always()
         with:
