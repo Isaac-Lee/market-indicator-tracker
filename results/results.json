@@ -15,7 +15,14 @@
       "slippage": 0.001,
       "tax": null,
       "seed": 0,
-      "market_ma": null
+      "market_ma": null,
+      "regime": "none",
+      "regime_ma": 200,
+      "max_ret20": null,
+      "max_vol": null,
+      "min_tv120": null,
+      "sizing": "equal",
+      "vol_target": 0.3
     },
     "source": "fdr",
     "markets": "KOSPI,KOSDAQ",
