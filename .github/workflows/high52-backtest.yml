@@ -12,8 +12,15 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: high52-sim/cache
+          key: high52-prices-${{ github.run_id }}
+          restore-keys: high52-prices-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -24,10 +31,19 @@ jobs:
       - name: backtest
         working-directory: high52-sim
         run: python run.py --source fdr --start 2012-01-01 --out out --workers 6
-      - name: pack price cache
+      - name: diagnose
         if: always()
         working-directory: high52-sim
-        run: tar czf out/prices.tgz cache || true
+        run: python diag.py cache out || true
+      - name: commit results to branch
+        if: success()
+        run: |
+          rm -rf results && mkdir results && cp high52-sim/out/*.csv high52-sim/out/*.json high52-sim/out/*.html results/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results
+          git commit -m "결과: ${{ github.run_id }} [skip ci]" || exit 0
+          git push
       - uses: actions/upload-artifact@v4
         if: always()
         with:
