@@ -1,0 +1,6 @@
+pandas>=2.0
+numpy
+requests
+lxml
+finance-datareader
+# pykrx   # --source pykrx 를 쓸 때만 (KRX_ID, KRX_PW 환경 변수 필요)

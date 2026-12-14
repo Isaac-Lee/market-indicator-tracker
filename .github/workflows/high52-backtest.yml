@@ -1,0 +1,36 @@
+# 52주 신고가 매매 시뮬레이션. high52-sim 브랜치에 push 하면 실행된다.
+# 시크릿을 쓰지 않는다(네이버 일봉과 KRX 공개 목록만 사용).
+name: high52-backtest
+on:
+  push:
+    branches: [high52-sim]
+  workflow_dispatch:
+concurrency:
+  group: high52
+  cancel-in-progress: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r high52-sim/requirements.txt pytest
+      - name: tests
+        working-directory: high52-sim
+        run: python -m pytest -q tests
+      - name: backtest
+        working-directory: high52-sim
+        run: python run.py --source fdr --start 2012-01-01 --out out --workers 6
+      - name: pack price cache
+        if: always()
+        working-directory: high52-sim
+        run: tar czf out/prices.tgz cache || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: high52-results
+          path: high52-sim/out/
+          retention-days: 30
