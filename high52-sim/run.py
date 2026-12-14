@@ -44,9 +44,19 @@ def parse():
     p.add_argument("--basis", default="high", choices=["high", "close"])
     p.add_argument("--entry", default="open", choices=["open", "close"])
     p.add_argument("--max-positions", type=int, default=20)
-    p.add_argument("--rank", default="random", choices=["tv", "tv_low", "strength", "random"])
+    p.add_argument("--rank", default="random",
+                   choices=["tv", "tv_low", "strength", "random", "mom", "lowvol", "fip", "score", "size"])
     p.add_argument("--seeds", type=int, default=10, help="rank=random 일 때 고르는 순서를 바꿔 돌릴 횟수")
-    p.add_argument("--market-ma", type=int, help="참고용: 코스피가 n일선 위일 때만 매수")
+    p.add_argument("--market-ma", type=int, help="참고용: 코스피가 n일선 위일 때만 매수 (--regime kospi 와 같음)")
+    p.add_argument("--preset", choices=["v2"], help="v2: 변동성 50%% 이하 + 코스피 200일선 + 26주 보유")
+    p.add_argument("--regime", default="none", choices=["none", "kospi", "ew"],
+                   help="이 지수가 --regime-ma 일선 위일 때만 산다. ew 는 거래 가능한 종목 동일가중 지수")
+    p.add_argument("--regime-ma", type=int, default=200)
+    p.add_argument("--max-vol", type=float, help="60일 연율 변동성 상한. 예: 0.5")
+    p.add_argument("--max-ret20", type=float, help="신호일까지 20일 수익률 상한. 예: 0.15")
+    p.add_argument("--min-tv120", type=float, help="120일 평균 거래대금 하한(원)")
+    p.add_argument("--sizing", default="equal", choices=["equal", "invvol"])
+    p.add_argument("--vol-target", type=float, default=0.30)
     p.add_argument("--min-price", type=float, default=1000)
     p.add_argument("--min-tv", type=float, default=1e9, help="20일 평균 거래대금 하한(원)")
     p.add_argument("--fee", type=float, default=0.00015)
@@ -59,9 +69,17 @@ def parse():
 
 def main():
     a = parse()
+    if a.preset == "v2":
+        a.max_vol, a.regime, a.regime_ma = a.max_vol or 0.5, "kospi", 200
+        if a.rules == "all":
+            a.rules = "hold26"
+    if a.market_ma:
+        a.regime, a.regime_ma = "kospi", a.market_ma
     cfg = Config(start=a.start, end=a.end, basis=a.basis, entry=a.entry, min_price=a.min_price,
                  min_tv=a.min_tv, max_positions=a.max_positions, rank=a.rank, initial=a.initial,
-                 fee=a.fee, slippage=a.slippage, market_ma=a.market_ma)
+                 fee=a.fee, slippage=a.slippage, regime=a.regime, regime_ma=a.regime_ma,
+                 max_vol=a.max_vol, max_ret20=a.max_ret20, min_tv120=a.min_tv120,
+                 sizing=a.sizing, vol_target=a.vol_target)
     nseed = a.seeds if a.rank == "random" else 1
     rules = RULES if a.rules == "all" else [BY_NAME[n] for n in a.rules.split(",") if n]
     rules = list(rules) + [SellRule(**json.loads(s)) for s in a.rule_json]
@@ -73,18 +91,21 @@ def main():
                             csv_dir=a.csv_dir, workers=a.workers)
     print(f"가격 데이터 {len(prices)}종목 준비 ({time.time() - t0:.0f}초)")
     calendar = engine.build_calendar(prices, a.start, a.end)
-    stocks, cand = engine.find_candidates(prices, uni, cfg, calendar)
 
     bench = None
     try:
         bench = data.load_benchmark(a.source, a.start, a.end, a.cache_dir, a.benchmark_csv)
     except Exception as e:
         print(f"[warn] 비교 지수를 받지 못했습니다: {e}")
-    if cfg.market_ma:
+    regime = None
+    if cfg.regime == "kospi":
         if bench is None:
-            raise SystemExit("--market-ma 는 비교 지수 데이터가 필요합니다.")
+            raise SystemExit("--regime kospi 는 코스피 지수 데이터가 필요합니다.")
         full = data.load_benchmark(a.source, "2000-01-01", a.end, a.cache_dir, a.benchmark_csv)
-        cand = engine.market_filter(cand, full, cfg.market_ma)
+        regime = engine.regime_series(full, cfg.regime_ma)
+    elif cfg.regime == "ew":
+        regime = engine.regime_series(engine.ew_index(prices, a.min_price, a.min_tv), cfg.regime_ma)
+    stocks, cand = engine.find_candidates(prices, uni, cfg, calendar, regime=regime)
     print(f"매수 후보 {len(cand)}건, 신호가 나온 종목 {len(stocks)}개")
 
     results, curves, yearly = [], {}, {}

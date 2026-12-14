@@ -47,6 +47,14 @@ class Config:
     tax: float | None = None       # None 이면 연도별 증권거래세(농특세 포함) 일정표 사용
     seed: int = 0                  # rank='random' 일 때 고르는 순서의 시드
     market_ma: int | None = None   # 참고용 매수 조건: 코스피가 n일선 위일 때만 매수(None 이면 끔)
+    # ---- 2차: 퀀트 기법 (기본값은 모두 끔)
+    regime: str = "none"           # 'none' | 'kospi' | 'ew' : 이 지수가 regime_ma 일선 위일 때만 새로 산다
+    regime_ma: int = 200
+    max_ret20: float | None = None # 신호일까지 20일 수익률이 이보다 크면 제외(단기 과열)
+    max_vol: float | None = None   # 60일 연율 변동성이 이보다 크면 제외
+    min_tv120: float | None = None # 120일 평균 거래대금 하한(규모 대용)
+    sizing: str = "equal"          # 'equal' | 'invvol' : 변동성에 반비례해 비중을 줄인다
+    vol_target: float = 0.30       # invvol 일 때 한 종목의 목표 연율 변동성
 
 
 @dataclass
@@ -59,6 +67,9 @@ class SellRule:
     ma: int | None = None              # 종가가 n일 이동평균 아래로 마감하면 매도
     hold_weeks: int | None = None      # 매수 주로부터 n주 뒤 첫 거래일 시가에 매도
     stall_weeks: int | None = None     # 보유 중 최고 종가를 n주 동안 새로 쓰지 못하면 매도
+    atr_stop: float | None = None      # 매수가 - k x ATR20 아래로 마감하면 매도 (ATR 은 매수 전날 값)
+    atr_trail: float | None = None     # 보유 중 최고 종가 - k x ATR20 아래로 마감하면 매도
+    regime_exit: bool | None = None    # 국면 지수가 기준선 아래로 마감하면 매도 (Config.regime 필요)
 
     def to_dict(self):
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -92,7 +103,7 @@ def week_key(dates: np.ndarray) -> np.ndarray:
 
 # ------------------------------------------------------------------ 종목별 준비
 class Stock:
-    __slots__ = ("code", "market", "dates", "wk", "o", "h", "l", "c", "ma_cache", "last_date")
+    __slots__ = ("code", "market", "dates", "wk", "o", "h", "l", "c", "ma_cache", "last_date", "atr", "reg")
 
     def __init__(self, code, market, df: pd.DataFrame):
         self.code = code
@@ -105,6 +116,10 @@ class Stock:
         self.c = df["close"].to_numpy(float)
         self.ma_cache = {}
         self.last_date = self.dates[-1]
+        pc = np.r_[np.nan, self.c[:-1]]
+        tr = np.nanmax(np.vstack([self.h - self.l, np.abs(self.h - pc), np.abs(self.l - pc)]), axis=0)
+        self.atr = pd.Series(tr).rolling(20).mean().to_numpy()
+        self.reg = None   # 국면 지수가 기준선 위면 True (그날 종가 기준)
 
     def ma(self, n):
         if n not in self.ma_cache:
@@ -118,8 +133,29 @@ def build_calendar(prices: dict, start, end) -> np.ndarray:
     return allx[(allx >= s) & (allx <= e)]
 
 
-def find_candidates(prices: dict, universe: pd.DataFrame, cfg: Config, calendar: np.ndarray):
-    """신호 주마다 매수 후보 (종목, 매수일 인덱스, 순위 값)를 만든다."""
+def regime_series(index_close: pd.Series, n: int) -> pd.Series:
+    """지수 종가가 n일 이동평균 위면 True. 그날 종가가 나온 뒤에 알 수 있는 값이다."""
+    return (index_close > index_close.rolling(n).mean())
+
+
+def ew_index(prices: dict, min_price=1000.0, min_tv=1e9) -> pd.Series:
+    """거래대금 조건을 넘는 종목들의 일간 수익률을 같은 비중으로 평균 낸 지수(중소형주 체감 지수)."""
+    rets = []
+    for df in prices.values():
+        c = df["close"].astype(float)
+        tv = (c * df["volume"].astype(float)).rolling(20).mean()
+        ok = ((c.shift(1) >= min_price) & (tv.shift(1) >= min_tv))
+        r = c.pct_change().where(ok).clip(-0.3, 0.3)
+        rets.append(r.rename(None))
+    m = pd.concat(rets, axis=1).mean(axis=1, skipna=True).fillna(0)
+    return (1 + m).cumprod()
+
+
+def find_candidates(prices: dict, universe: pd.DataFrame, cfg: Config, calendar: np.ndarray,
+                    regime: pd.Series | None = None):
+    """신호 주마다 매수 후보 (종목, 매수일 인덱스, 순위 값)를 만든다.
+    regime 을 주면 종목마다 그날의 국면 값을 붙이고(regime_exit 용), 매수일 전 거래일 국면이
+    False 인 후보는 cfg.regime 이 켜져 있을 때 뺀다."""
     market = dict(zip(universe["code"], universe["market"]))
     cal_wk = week_key(calendar)
     # 각 주(월요일 키) -> 다음 주 첫 거래일
@@ -131,11 +167,30 @@ def find_candidates(prices: dict, universe: pd.DataFrame, cfg: Config, calendar:
         if code not in market or len(df) <= cfg.lookback + 1:
             continue
         st = Stock(code, market.get(code, "KOSPI"), df)
+        if regime is not None:
+            st.reg = regime.reindex(pd.to_datetime(st.dates)).ffill().fillna(False).to_numpy(bool)
         ref = st.h if cfg.basis == "high" else st.c
         prior = pd.Series(ref).rolling(cfg.lookback, min_periods=cfg.lookback).max().shift(1).to_numpy()
-        tv20 = pd.Series(st.c * df["volume"].to_numpy(float)).rolling(20).mean().to_numpy()
+        cs = pd.Series(st.c)
+        tvs = pd.Series(st.c * df["volume"].to_numpy(float))
+        tv20 = tvs.rolling(20).mean().to_numpy()
+        tv120 = tvs.rolling(120).mean().to_numpy()
+        lr = np.log(cs).diff()
+        vol60 = (lr.rolling(60).std() * np.sqrt(252)).to_numpy()
+        ret20 = (cs / cs.shift(20) - 1).to_numpy()
+        mom = (cs.shift(21) / cs.shift(252) - 1).to_numpy()            # 12-1개월 모멘텀
+        # 정보 이산성(Da, Gurun, Warachka 2014): 작을수록 꾸준히 오른 종목
+        sg = np.sign(lr)
+        pos_, neg_ = (sg > 0).rolling(252).mean(), (sg < 0).rolling(252).mean()
+        fid = (np.sign(cs / cs.shift(252) - 1) * (neg_ - pos_)).to_numpy()
         with np.errstate(invalid="ignore"):
             sig = (ref > prior) & (st.c >= cfg.min_price) & (tv20 >= cfg.min_tv)
+            if cfg.max_ret20 is not None:
+                sig &= ret20 <= cfg.max_ret20
+            if cfg.max_vol is not None:
+                sig &= vol60 <= cfg.max_vol
+            if cfg.min_tv120 is not None:
+                sig &= tv120 >= cfg.min_tv120
         idx = np.nonzero(sig)[0]
         if not len(idx):
             continue
@@ -151,11 +206,17 @@ def find_candidates(prices: dict, universe: pd.DataFrame, cfg: Config, calendar:
             j = pos_by_date.get(ed)
             if j is None:  # 그 날 거래정지 등으로 시세가 없으면 사지 않는다
                 continue
-            rows.append((ed, code, j, tv20[i], ref[i] / prior[i] - 1.0, st.dates[i]))
-    cand = pd.DataFrame(rows, columns=["entry_date", "code", "j", "tv20", "strength", "signal_date"])
+            rows.append((ed, code, j, tv20[i], ref[i] / prior[i] - 1.0, st.dates[i],
+                         vol60[i], ret20[i], mom[i], fid[i], tv120[i]))
+    cand = pd.DataFrame(rows, columns=["entry_date", "code", "j", "tv20", "strength", "signal_date",
+                                       "vol60", "ret20", "mom", "fid", "tv120"])
     s, e = np.datetime64(pd.Timestamp(cfg.start).date()), np.datetime64(pd.Timestamp(cfg.end).date())
     cand = cand[(cand["entry_date"] >= s) & (cand["entry_date"] <= e)]
-    return stocks, rank_candidates(cand, cfg)
+    if regime is not None and cfg.regime != "none":
+        ok = regime.astype(float).shift(1)
+        flag = ok.reindex(pd.to_datetime(cand["entry_date"]), method="ffill").fillna(0).to_numpy() > 0
+        cand = cand[flag]
+    return stocks, rank_candidates(cand.reset_index(drop=True), cfg)
 
 
 def rank_candidates(cand: pd.DataFrame, cfg: Config) -> pd.DataFrame:
@@ -163,8 +224,14 @@ def rank_candidates(cand: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     tv: 거래대금 큰 순 / tv_low: 거래대금 작은 순 / strength: 돌파 폭 큰 순 / random: 무작위(cfg.seed)"""
     cand = cand.copy()
     cand["random"] = np.random.default_rng(cfg.seed).random(len(cand))
+    if "mom" in cand and len(cand):
+        g = cand.groupby("entry_date")
+        # 종합 점수: 같은 매수일 후보 안에서 모멘텀은 클수록, 변동성과 정보 이산성은 작을수록 좋게
+        cand["score"] = (g["mom"].rank(pct=True) + g["vol60"].rank(pct=True, ascending=False)
+                         + g["fid"].rank(pct=True, ascending=False))
     key, asc = {"tv": ("tv20", False), "tv_low": ("tv20", True), "strength": ("strength", False),
-                "random": ("random", True)}[cfg.rank]
+                "random": ("random", True), "mom": ("mom", False), "lowvol": ("vol60", True),
+                "fip": ("fid", True), "score": ("score", False), "size": ("tv120", False)}[cfg.rank]
     return cand.sort_values(["entry_date", key], ascending=[True, asc]).reset_index(drop=True)
 
 
@@ -176,7 +243,8 @@ def market_filter(cand: pd.DataFrame, bench_close: pd.Series, n: int) -> pd.Data
 
 
 # ------------------------------------------------------------------ 매도 시점
-REASON_ORDER = ["stop_loss", "trail", "ma", "stall_weeks", "take_profit", "hold_weeks"]
+REASON_ORDER = ["stop_loss", "atr_stop", "trail", "atr_trail", "regime_exit", "ma", "stall_weeks",
+                "take_profit", "hold_weeks"]
 
 
 def compute_exit(st: Stock, j: int, rule: SellRule, cfg: Config, end_date: np.datetime64):
@@ -188,6 +256,8 @@ def compute_exit(st: Stock, j: int, rule: SellRule, cfg: Config, end_date: np.da
     chunk = 260
     a = first
     runmax_prev, last_high_prev = entry_px, st.dates[j]
+    atr0 = st.atr[j - 1] if j >= 1 else np.nan
+    need_max = rule.trail is not None or rule.stall_weeks is not None or rule.atr_trail is not None
     while a <= last_ok:
         b = min(a + chunk, last_ok + 1)
         cs = st.c[a:b]
@@ -196,8 +266,14 @@ def compute_exit(st: Stock, j: int, rule: SellRule, cfg: Config, end_date: np.da
             conds["stop_loss"] = cs <= entry_px * (1 - rule.stop_loss)
         if rule.take_profit is not None:
             conds["take_profit"] = cs >= entry_px * (1 + rule.take_profit)
-        if rule.trail is not None or rule.stall_weeks is not None:
+        if rule.atr_stop is not None and np.isfinite(atr0):
+            conds["atr_stop"] = cs <= entry_px - rule.atr_stop * atr0
+        if rule.regime_exit and st.reg is not None:
+            conds["regime_exit"] = ~st.reg[a:b]
+        if need_max:
             runmax = np.maximum.accumulate(np.maximum(cs, runmax_prev))
+            if rule.atr_trail is not None and np.isfinite(atr0):
+                conds["atr_trail"] = cs <= runmax - rule.atr_trail * atr0
             if rule.trail is not None:
                 conds["trail"] = cs <= runmax * (1 - rule.trail)
             if rule.stall_weeks is not None:
@@ -225,7 +301,7 @@ def compute_exit(st: Stock, j: int, rule: SellRule, cfg: Config, end_date: np.da
                     why = "delisted" if st.last_date < end_date - np.timedelta64(10, "D") else "open"
                     return last_ok, st.c[last_ok], why, "close"
                 return xi, st.o[xi], reason, "open"
-            if rule.trail is not None or rule.stall_weeks is not None:
+            if need_max:
                 runmax_prev = runmax[-1]
             if rule.stall_weeks is not None:
                 last_high_prev = hd[-1]
@@ -295,8 +371,13 @@ def run_portfolio(stocks, cand, rule, cfg, calendar, cache=None):
         # 2) 매수
         g = by_day.get(d)
         if g is not None:
-            target = equity_prev / cfg.max_positions
+            target0 = equity_prev / cfg.max_positions
             for r in g.itertuples(index=False):
+                target = target0
+                if cfg.sizing == "invvol":
+                    v = getattr(r, "vol60", np.nan)
+                    if np.isfinite(v) and v > 0:
+                        target = target0 * min(1.0, cfg.vol_target / v)
                 if len(held) >= cfg.max_positions:
                     break
                 if r.code in held:

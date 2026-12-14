@@ -31,6 +31,9 @@ jobs:
       - name: backtest
         working-directory: high52-sim
         run: python run.py --source fdr --start 2016-01-01 --out out --workers 6
+      - name: backtest v2
+        working-directory: high52-sim
+        run: python run.py --source fdr --start 2016-01-01 --preset v2 --rules hold26,trail20,sl10_tp40 --out out/v2 --workers 6
       - name: diagnose
         if: always()
         working-directory: high52-sim
@@ -39,6 +42,7 @@ jobs:
         if: success()
         run: |
           rm -rf results && mkdir results && cp high52-sim/out/*.csv high52-sim/out/*.json high52-sim/out/*.html results/
+          mkdir -p results/v2 && cp high52-sim/out/v2/*.csv high52-sim/out/v2/*.json high52-sim/out/v2/*.html results/v2/
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add results

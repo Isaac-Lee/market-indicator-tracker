@@ -125,3 +125,50 @@ def test_costs_reduce_return():
 def test_week_key_monday():
     d = np.array(["2026-12-14", "2026-12-18", "2026-12-20", "2026-12-21"], dtype="datetime64[D]")
     assert list(engine.week_key(d).astype(str)) == ["2026-12-14", "2026-12-14", "2026-12-14", "2026-12-21"]
+
+
+def test_atr_stop_uses_entry_atr():
+    # 가격이 매일 1%씩 흔들리다 신고가 -> 매수 후 크게 하락
+    base_p = [10000 + (100 if i % 2 else -100) for i in range(260)]
+    p = base_p + [10500, 10600, 10700, 10800, 10900, 11000, 10000, 9000, 8000, 8000, 8000, 8000]
+    df = make(p)
+    cfg, cal, stocks, cand = setup(df)
+    rule = SellRule("a", atr_stop=2)
+    r = cand.iloc[0]
+    st = stocks[r.code]
+    xi, px, why, when = engine.compute_exit(st, r.j, rule, cfg, cal[-1])
+    assert why == "atr_stop"
+    entry = st.o[r.j]
+    k = xi - 1
+    assert st.c[k] <= entry - 2 * st.atr[r.j - 1]
+    assert all(st.c[i] > entry - 2 * st.atr[r.j - 1] for i in range(r.j, k))
+
+
+def test_regime_filter_and_exit():
+    p = base() + [10000, 10000, 11000, 11000, 11000] + [11500] * 30
+    df = make(p)
+    cfg = Config(start="2020-01-01", end="2030-01-01", min_tv=0, slippage=0, fee=0, tax=0, regime="kospi")
+    prices = {"000010": df}
+    uni = pd.DataFrame({"code": ["000010"], "name": ["x"], "market": ["KOSPI"]})
+    cal = engine.build_calendar(prices, cfg.start, cfg.end)
+    off = pd.Series(False, index=df.index)
+    _, cand = engine.find_candidates(prices, uni, cfg, cal, regime=off)
+    assert len(cand) == 0                      # 국면이 꺼져 있으면 사지 않는다
+    reg = pd.Series(True, index=df.index)
+    reg.iloc[275:] = False
+    stocks, cand = engine.find_candidates(prices, uni, cfg, cal, regime=reg)
+    r = cand.iloc[0]
+    xi, _, why, _ = engine.compute_exit(stocks[r.code], r.j, SellRule("r", regime_exit=True), cfg, cal[-1])
+    assert why == "regime_exit" and xi == 276  # 국면이 꺼진 날 종가 확인 -> 다음 날 시가
+
+
+def test_invvol_sizing_is_smaller_for_volatile_stock():
+    p = base() + [10000, 10000, 11000, 11000, 11000, 11500, 11600, 11700]
+    df = make(p)
+    cfg, cal, stocks, cand = setup(df)
+    cand = cand.assign(vol60=0.6)
+    rule = SellRule("h", hold_weeks=1)
+    eq1, tr1, _ = engine.run_portfolio(stocks, cand, rule, cfg, cal)
+    cfg2 = Config(**{**cfg.__dict__, "sizing": "invvol", "vol_target": 0.3})
+    eq2, tr2, _ = engine.run_portfolio(stocks, cand, rule, cfg2, cal)
+    assert tr2.iloc[0]["shares"] == pytest.approx(tr1.iloc[0]["shares"] / 2, abs=1)

@@ -19,4 +19,11 @@ RULES = [
     SellRule("sl10_trail15_26w", "손절 -10% + 고점 대비 -15% + 최대 26주", stop_loss=0.10, trail=0.15, hold_weeks=26),
 ]
 
-BY_NAME = {r.name: r for r in RULES}
+# 2차 실험에서 쓴 ATR(평균 진폭) 기반 규칙. 기본 비교(all)에는 넣지 않는다.
+EXTRA = [
+    SellRule("atr2_3", "ATR 2배 손절 + 고점 대비 ATR 3배 트레일링", atr_stop=2, atr_trail=3),
+    SellRule("atr_t4", "고점 대비 ATR 4배 트레일링", atr_trail=4),
+    SellRule("atr2_t4_26w", "ATR 2배 손절 + ATR 4배 트레일링 + 최대 26주", atr_stop=2, atr_trail=4, hold_weeks=26),
+]
+
+BY_NAME = {r.name: r for r in RULES + EXTRA}
