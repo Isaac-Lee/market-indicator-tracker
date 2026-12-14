@@ -44,7 +44,7 @@ def parse():
     p.add_argument("--basis", default="high", choices=["high", "close"])
     p.add_argument("--entry", default="open", choices=["open", "close"])
     p.add_argument("--max-positions", type=int, default=20)
-    p.add_argument("--rank", default="tv", choices=["tv", "strength"])
+    p.add_argument("--rank", default="tv", choices=["tv", "tv_low", "strength", "random"])
     p.add_argument("--min-price", type=float, default=1000)
     p.add_argument("--min-tv", type=float, default=1e9, help="20일 평균 거래대금 하한(원)")
     p.add_argument("--fee", type=float, default=0.00015)

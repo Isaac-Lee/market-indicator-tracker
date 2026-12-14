@@ -197,6 +197,8 @@ def load(source: str, start: str, end: str, cache_dir: str | Path, markets=("KOS
         u = universe_pykrx(fetch_start, end, markets)
     else:
         raise SystemExit(f"모르는 출처: {source}")
+    Path(cache_dir).mkdir(parents=True, exist_ok=True)
+    u.to_csv(Path(cache_dir) / "universe.csv", index=False)
     print(f"종목 {len(u)}개 가격을 받습니다 ({source})")
     prices = load_prices(source, u, fetch_start, end, cache_dir, workers)
     u = u[u["code"].isin(prices)].reset_index(drop=True)

@@ -30,7 +30,7 @@ jobs:
         run: python -m pytest -q tests
       - name: backtest
         working-directory: high52-sim
-        run: python run.py --source fdr --start 2012-01-01 --out out --workers 6
+        run: python run.py --source fdr --start 2016-01-01 --out out --workers 6
       - name: diagnose
         if: always()
         working-directory: high52-sim

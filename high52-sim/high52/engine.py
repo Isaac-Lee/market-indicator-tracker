@@ -40,7 +40,7 @@ class Config:
     min_price: float = 1000.0      # 신호일 종가가 이보다 싼 종목 제외(원)
     min_tv: float = 1e9            # 신호일 기준 20일 평균 거래대금 하한(원)
     max_positions: int = 20
-    rank: str = "tv"               # 'tv'(거래대금 큰 순) | 'strength'(직전 고점 대비 돌파 폭 큰 순)
+    rank: str = "tv"               # 'tv' | 'tv_low' | 'strength' | 'random'
     initial: float = 100_000_000.0
     fee: float = 0.00015           # 매수·매도 각각의 증권사 수수료
     slippage: float = 0.001        # 매수·매도 각각 체결가 불리 가정
@@ -153,8 +153,12 @@ def find_candidates(prices: dict, universe: pd.DataFrame, cfg: Config, calendar:
     cand = pd.DataFrame(rows, columns=["entry_date", "code", "j", "tv20", "strength", "signal_date"])
     s, e = np.datetime64(pd.Timestamp(cfg.start).date()), np.datetime64(pd.Timestamp(cfg.end).date())
     cand = cand[(cand["entry_date"] >= s) & (cand["entry_date"] <= e)]
-    key = "tv20" if cfg.rank == "tv" else "strength"
-    cand = cand.sort_values(["entry_date", key], ascending=[True, False]).reset_index(drop=True)
+    # 자리가 모자랄 때 먼저 살 순서
+    #  tv: 거래대금 큰 순 / tv_low: 거래대금 작은 순 / strength: 돌파 폭 큰 순 / random: 무작위(시드 고정)
+    cand["random"] = np.random.default_rng(0).random(len(cand))
+    key, asc = {"tv": ("tv20", False), "tv_low": ("tv20", True), "strength": ("strength", False),
+                "random": ("random", True)}[cfg.rank]
+    cand = cand.sort_values(["entry_date", key], ascending=[True, asc]).reset_index(drop=True)
     return stocks, cand
 
 
