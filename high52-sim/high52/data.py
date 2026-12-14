@@ -186,7 +186,9 @@ def load_benchmark(source: str, start: str, end: str, cache_dir, csv_path: str |
 def load(source: str, start: str, end: str, cache_dir: str | Path, markets=("KOSPI", "KOSDAQ"),
          csv_dir: str | None = None, workers: int = 8):
     if source == "csv":
-        return load_csv_dir(csv_dir, start, end)
+        u, prices = load_csv_dir(csv_dir, "1990-01-01", end)
+        u = u[u["market"].isin(markets)].reset_index(drop=True)
+        return u, {c: prices[c] for c in u["code"]}
     # 신고가 판정에 1년치 과거가 필요하므로 시작일보다 400일 앞에서부터 받는다.
     fetch_start = (pd.Timestamp(start) - pd.Timedelta(days=400)).strftime("%Y-%m-%d")
     if source == "fdr":

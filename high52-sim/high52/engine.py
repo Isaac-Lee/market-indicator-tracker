@@ -45,6 +45,8 @@ class Config:
     fee: float = 0.00015           # 매수·매도 각각의 증권사 수수료
     slippage: float = 0.001        # 매수·매도 각각 체결가 불리 가정
     tax: float | None = None       # None 이면 연도별 증권거래세(농특세 포함) 일정표 사용
+    seed: int = 0                  # rank='random' 일 때 고르는 순서의 시드
+    market_ma: int | None = None   # 참고용 매수 조건: 코스피가 n일선 위일 때만 매수(None 이면 끔)
 
 
 @dataclass
@@ -126,7 +128,7 @@ def find_candidates(prices: dict, universe: pd.DataFrame, cfg: Config, calendar:
 
     stocks, rows = {}, []
     for code, df in prices.items():
-        if len(df) <= cfg.lookback + 1:
+        if code not in market or len(df) <= cfg.lookback + 1:
             continue
         st = Stock(code, market.get(code, "KOSPI"), df)
         ref = st.h if cfg.basis == "high" else st.c
@@ -153,13 +155,24 @@ def find_candidates(prices: dict, universe: pd.DataFrame, cfg: Config, calendar:
     cand = pd.DataFrame(rows, columns=["entry_date", "code", "j", "tv20", "strength", "signal_date"])
     s, e = np.datetime64(pd.Timestamp(cfg.start).date()), np.datetime64(pd.Timestamp(cfg.end).date())
     cand = cand[(cand["entry_date"] >= s) & (cand["entry_date"] <= e)]
-    # 자리가 모자랄 때 먼저 살 순서
-    #  tv: 거래대금 큰 순 / tv_low: 거래대금 작은 순 / strength: 돌파 폭 큰 순 / random: 무작위(시드 고정)
-    cand["random"] = np.random.default_rng(0).random(len(cand))
+    return stocks, rank_candidates(cand, cfg)
+
+
+def rank_candidates(cand: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+    """자리가 모자랄 때 먼저 살 순서.
+    tv: 거래대금 큰 순 / tv_low: 거래대금 작은 순 / strength: 돌파 폭 큰 순 / random: 무작위(cfg.seed)"""
+    cand = cand.copy()
+    cand["random"] = np.random.default_rng(cfg.seed).random(len(cand))
     key, asc = {"tv": ("tv20", False), "tv_low": ("tv20", True), "strength": ("strength", False),
                 "random": ("random", True)}[cfg.rank]
-    cand = cand.sort_values(["entry_date", key], ascending=[True, asc]).reset_index(drop=True)
-    return stocks, cand
+    return cand.sort_values(["entry_date", key], ascending=[True, asc]).reset_index(drop=True)
+
+
+def market_filter(cand: pd.DataFrame, bench_close: pd.Series, n: int) -> pd.DataFrame:
+    """참고용: 매수일 전 거래일에 지수 종가가 n일 이동평균 위인 후보만 남긴다."""
+    ok = (bench_close > bench_close.rolling(n).mean()).astype(float).shift(1)
+    flag = ok.reindex(pd.to_datetime(cand["entry_date"]), method="ffill").fillna(0).to_numpy() > 0
+    return cand[flag].reset_index(drop=True)
 
 
 # ------------------------------------------------------------------ 매도 시점

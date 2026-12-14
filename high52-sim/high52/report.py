@@ -56,7 +56,7 @@ def write_report(path, meta, results, eqdf, yearly):
         p, e = r.get("portfolio", {}), r.get("events", {})
         rows.append(
             f"<tr><td>{html.escape(r['name'])}</td><td>{html.escape(r.get('label', ''))}</td>"
-            f"<td>{_pct(p.get('cagr'))}</td><td>{_pct(p.get('mdd'))}</td><td>{_num(p.get('sharpe'))}</td>"
+            f"<td>{_pct(p.get('cagr'))}</td><td>{_pct(p.get('cagr_p10'))} ~ {_pct(p.get('cagr_p90'))}</td><td>{_pct(p.get('mdd'))}</td><td>{_num(p.get('sharpe'))}</td>"
             f"<td>{_num(p.get('calmar'))}</td><td>{_pct(p.get('win_rate'))}</td><td>{_pct(p.get('avg_ret'), 2)}</td>"
             f"<td>{_num(p.get('avg_days'), 0)}</td><td>{p.get('trades', '-')}</td>"
             f"<td>{_pct(e.get('avg_ret'), 2)}</td><td>{_pct(e.get('win_rate'))}</td><td>{e.get('trades', '-')}</td></tr>")
@@ -79,7 +79,7 @@ td,th{{border:1px solid #ddd;padding:4px 8px;text-align:right}}td:nth-child(2),t
 수수료 {cfg['fee']*100:.3f}% · 슬리피지 {cfg['slippage']*100:.2f}% · 거래세 연도별</p>
 <h2>자산 곡선(로그 축)</h2>{_svg(eqdf)}
 <h2>규칙별 성과</h2>
-<table><tr><th>이름</th><th>규칙</th><th>연복리</th><th>MDD</th><th>샤프</th><th>칼마</th><th>승률</th>
+<table><tr><th>이름</th><th>규칙</th><th>연복리(중앙값)</th><th>연복리 범위(하위~상위 10%)</th><th>MDD</th><th>샤프</th><th>칼마</th><th>승률</th>
 <th>평균 수익</th><th>평균 보유일</th><th>거래 수</th><th>신호 전체 평균 수익</th><th>신호 전체 승률</th><th>신호 거래 수</th></tr>
 {''.join(rows)}</table>
 <h2>연도별 수익률</h2><table><tr><th>연도</th>{yhead}</tr>{ybody}</table>

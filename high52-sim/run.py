@@ -3,7 +3,7 @@
 
 예)
   # 코스피+코스닥 전 종목, 2012년부터, 매도 규칙 전부 비교 (FinanceDataReader 로 데이터 받기)
-  python run.py --source fdr --start 2012-01-01 --out out/
+  python run.py --source fdr --start 2016-01-01 --out out/
 
   # 코스피만, 규칙 두 개만, 최대 10종목
   python run.py --source fdr --markets KOSPI --rules trail15,hold26 --max-positions 10
@@ -36,7 +36,7 @@ def parse():
     p.add_argument("--csv-dir")
     p.add_argument("--cache-dir", default="cache")
     p.add_argument("--benchmark-csv")
-    p.add_argument("--start", default="2012-01-01")
+    p.add_argument("--start", default="2016-01-01")
     p.add_argument("--end", default=pd.Timestamp.today().strftime("%Y-%m-%d"))
     p.add_argument("--markets", default="KOSPI,KOSDAQ")
     p.add_argument("--rules", default="all", help="쉼표로 구분한 규칙 이름 또는 all")
@@ -44,7 +44,9 @@ def parse():
     p.add_argument("--basis", default="high", choices=["high", "close"])
     p.add_argument("--entry", default="open", choices=["open", "close"])
     p.add_argument("--max-positions", type=int, default=20)
-    p.add_argument("--rank", default="tv", choices=["tv", "tv_low", "strength", "random"])
+    p.add_argument("--rank", default="random", choices=["tv", "tv_low", "strength", "random"])
+    p.add_argument("--seeds", type=int, default=10, help="rank=random 일 때 고르는 순서를 바꿔 돌릴 횟수")
+    p.add_argument("--market-ma", type=int, help="참고용: 코스피가 n일선 위일 때만 매수")
     p.add_argument("--min-price", type=float, default=1000)
     p.add_argument("--min-tv", type=float, default=1e9, help="20일 평균 거래대금 하한(원)")
     p.add_argument("--fee", type=float, default=0.00015)
@@ -59,7 +61,8 @@ def main():
     a = parse()
     cfg = Config(start=a.start, end=a.end, basis=a.basis, entry=a.entry, min_price=a.min_price,
                  min_tv=a.min_tv, max_positions=a.max_positions, rank=a.rank, initial=a.initial,
-                 fee=a.fee, slippage=a.slippage)
+                 fee=a.fee, slippage=a.slippage, market_ma=a.market_ma)
+    nseed = a.seeds if a.rank == "random" else 1
     rules = RULES if a.rules == "all" else [BY_NAME[n] for n in a.rules.split(",") if n]
     rules = list(rules) + [SellRule(**json.loads(s)) for s in a.rule_json]
     out = Path(a.out)
@@ -71,32 +74,48 @@ def main():
     print(f"가격 데이터 {len(prices)}종목 준비 ({time.time() - t0:.0f}초)")
     calendar = engine.build_calendar(prices, a.start, a.end)
     stocks, cand = engine.find_candidates(prices, uni, cfg, calendar)
-    print(f"매수 후보 {len(cand)}건, 신호가 나온 종목 {len(stocks)}개")
 
     bench = None
     try:
         bench = data.load_benchmark(a.source, a.start, a.end, a.cache_dir, a.benchmark_csv)
     except Exception as e:
         print(f"[warn] 비교 지수를 받지 못했습니다: {e}")
+    if cfg.market_ma:
+        if bench is None:
+            raise SystemExit("--market-ma 는 비교 지수 데이터가 필요합니다.")
+        full = data.load_benchmark(a.source, "2000-01-01", a.end, a.cache_dir, a.benchmark_csv)
+        cand = engine.market_filter(cand, full, cfg.market_ma)
+    print(f"매수 후보 {len(cand)}건, 신호가 나온 종목 {len(stocks)}개")
 
     results, curves, yearly = [], {}, {}
     for rule in rules:
         t1 = time.time()
         ev, cache = engine.run_events(stocks, cand, rule, cfg, calendar)
-        eq, tr, pos = engine.run_portfolio(stocks, cand, rule, cfg, calendar, cache)
+        runs = []
+        for sd in range(nseed):
+            c = Config(**{**cfg.__dict__, "seed": sd})
+            eq, tr, pos = engine.run_portfolio(stocks, engine.rank_candidates(cand, c), rule, c, calendar, cache)
+            runs.append((metrics.equity_stats(eq)["cagr"], eq, tr, pos))
+        runs.sort(key=lambda x: x[0])
+        cagr_all = [x[0] for x in runs]
+        _, eq, tr, pos = runs[len(runs) // 2]          # CAGR 가 중앙값인 회차를 대표로 쓴다
         row = {"name": rule.name, "label": rule.label, "rule": rule.to_dict()}
         row["portfolio"] = {**metrics.equity_stats(eq), **metrics.trade_stats(tr),
-                            "avg_positions": float(pos.mean())}
+                            "avg_positions": float(pos.mean()), "seeds": nseed,
+                            "cagr_p10": float(np.percentile(cagr_all, 10)),
+                            "cagr_p90": float(np.percentile(cagr_all, 90))}
         row["events"] = metrics.trade_stats(ev)
         if not ev.empty:
             row["events"]["reasons"] = ev["reason"].value_counts().to_dict()
+            row["events"]["ann_ret"] = (1 + row["events"]["avg_ret"]) ** (365 / max(row["events"]["avg_days"], 1)) - 1
         results.append(row)
         curves[rule.name] = eq
         yearly[rule.name] = metrics.yearly_returns(eq)
         tr.drop(columns=["xi"], errors="ignore").to_csv(out / f"trades_{rule.name}.csv", index=False)
         p = row["portfolio"]
-        print(f"  {rule.name:18s} CAGR {p.get('cagr', np.nan):7.2%}  MDD {p.get('mdd', np.nan):7.2%}  "
-              f"승률 {p.get('win_rate', np.nan):6.1%}  거래 {p.get('trades', 0):5d}  ({time.time() - t1:.0f}초)")
+        print(f"  {rule.name:18s} CAGR {p.get('cagr', np.nan):7.2%} (10~90%: {p['cagr_p10']:6.2%}~{p['cagr_p90']:6.2%})"
+              f"  MDD {p.get('mdd', np.nan):7.2%}  신호 평균 {row['events'].get('avg_ret', np.nan):6.2%}"
+              f"  ({time.time() - t1:.0f}초)")
 
     eqdf = pd.DataFrame(curves)
     if bench is not None:

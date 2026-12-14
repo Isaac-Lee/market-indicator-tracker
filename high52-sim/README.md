@@ -8,7 +8,7 @@
 
 ```
 pip install -r requirements.txt
-python run.py --source fdr --start 2012-01-01 --out out
+python run.py --source fdr --start 2016-01-01 --out out
 ```
 
 `out/report.html` 을 열면 규칙별 자산 곡선, 성과표, 연도별 수익률이 나옵니다.
@@ -21,13 +21,15 @@ python run.py --source fdr --start 2012-01-01 --out out
 |---|---|---|
 | `--source` | fdr | `fdr`(네이버 일봉), `pykrx`(KRX, 상장폐지 종목 포함, `KRX_ID`·`KRX_PW` 필요), `csv` |
 | `--markets` | KOSPI,KOSDAQ | 대상 시장 |
-| `--start`, `--end` | 2012-01-01, 오늘 | 매수일 기준 기간 |
+| `--start`, `--end` | 2016-01-01, 오늘 | 매수일 기준 기간. 네이버 일봉은 종목당 최근 3,000일만 주므로 2016년보다 앞은 비어 있습니다 |
 | `--rules` | all | `high52/rules.py` 의 규칙 이름을 쉼표로 |
 | `--rule-json` | | 새 규칙. 예: `'{"name":"my","stop_loss":0.07,"trail":0.12}'` |
 | `--basis` | high | 신고가 판정을 고가로 할지(`high`) 종가로 할지(`close`) |
 | `--entry` | open | 다음 주 첫 거래일 시가(`open`) 또는 종가(`close`)에 매수 |
 | `--max-positions` | 20 | 동시에 들고 있을 최대 종목 수(자금을 똑같이 나눔) |
-| `--rank` | tv | 자리가 모자랄 때 고르는 순서: 거래대금(`tv`), 돌파 폭(`strength`) |
+| `--rank` | random | 자리가 모자랄 때 고르는 순서: 무작위(`random`), 거래대금 큰 순(`tv`), 작은 순(`tv_low`), 돌파 폭(`strength`) |
+| `--seeds` | 10 | `random` 일 때 순서를 바꿔 돌리는 횟수. 결과는 중앙값과 하위·상위 10% 범위로 냅니다 |
+| `--market-ma` | 없음 | 참고용 매수 조건. 전날 코스피가 n일 이동평균 위일 때만 삽니다. 예: `--market-ma 200` |
 | `--min-price`, `--min-tv` | 1000원, 10억원 | 너무 싸거나 거래가 적은 종목을 거르는 기준 |
 | `--fee`, `--slippage` | 0.015%, 0.1% | 매수·매도 각각. 거래세는 연도별 세율표를 씀 |
 
@@ -50,11 +52,15 @@ python run.py --source fdr --start 2012-01-01 --out out
   주지 않는 경우가 많아 생존 편향이 남습니다. 줄이려면 `--source pykrx` 를 쓰세요.
 - 상장폐지 종목은 마지막 거래일 종가에 정리한 것으로 계산합니다. 실제로는 그보다 낮게 정리될 수 있습니다.
 - 수정주가를 쓰므로 배당은 반영되지 않습니다.
+- 자리가 모자랄 때 어떤 종목을 고르느냐에 따라 결과가 크게 달라집니다. 그래서 기본값을 무작위 순서로 두고
+  여러 번 돌려 범위로 봅니다. 거래대금 큰 순서로 고르면 결과가 눈에 띄게 나빠졌습니다.
 
 ## GitHub 에서 돌리기
 
 `ci/github-actions.yml` 를 저장소의 `.github/workflows/` 로 복사하고 `high52-sim` 브랜치에 push 하면
-GitHub 서버가 데이터를 받아 실행하고 결과를 Artifacts 로 올립니다.
+GitHub 서버가 데이터를 받아 실행하고 결과를 브랜치의 `results/` 에 커밋합니다.
+받은 일봉은 `high52-data` 브랜치에 나눠 올려 두므로, 다른 곳에서는 그걸 받아 `--source csv` 로 돌릴 수 있습니다.
+비밀 값(앱키 등)은 쓰지 않습니다.
 
 ## 테스트
 
