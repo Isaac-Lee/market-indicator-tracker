@@ -171,12 +171,12 @@ def load_csv_dir(folder: str | Path, start: str, end: str):
 def load_benchmark(source: str, start: str, end: str, cache_dir, csv_path: str | None = None):
     """비교 기준 지수(기본: 코스피). csv_path 를 주면 그 파일을 쓴다."""
     path = Path(csv_path) if csv_path else Path(cache_dir) / "benchmark_KS11.csv"
-    if path.exists():
-        df = pd.read_csv(path, index_col=0, parse_dates=True)
-    else:
+    df = pd.read_csv(path, index_col=0, parse_dates=True) if path.exists() else None
+    # 국면 필터는 시작일보다 앞선 200일치가 필요하다. 캐시가 짧으면 2000년부터 다시 받는다.
+    if df is None or (not csv_path and df.index.min() > pd.Timestamp(start) + pd.Timedelta(days=10)):
         import FinanceDataReader as fdr
 
-        df = fdr.DataReader("KS11", start, end)
+        df = fdr.DataReader("KS11", "2000-01-01", end)
         df = _clean(df)
         df.to_csv(path)
     df = _clean(df)
